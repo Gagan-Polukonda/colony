@@ -26,6 +26,10 @@ the code, so it never goes stale.
   via TTL); only foragers (API callers) are in Postgres.
 - **Async I/O** — endpoints and DB calls are sync; FastAPI runs them in a thread pool.
   Async comes once load testing shows the pool is the bottleneck.
+- **App container** — Postgres, Redis and NGINX run in Docker; colony itself still
+  runs on the host.
+- **TLS and Redis auth** — NGINX serves plain HTTP and Redis has no password; every
+  port is bound to localhost only.
 - **Service split** — code is split into modules (`auth.py`, `jobs.py`), a modular
   monolith, but it's still one process and one deploy. Separate services wait for a
   real reason to split.
@@ -33,11 +37,11 @@ the code, so it never goes stale.
 ## Requirements
 
 - Python 3.14, managed with `uv`
-- A running Redis server
-- A running PostgreSQL server (developed against 18)
-- A C compiler and `pg_config` on your `PATH` — `uv sync` builds `psycopg[c]` from
-  source against your local libpq
-- A `.env` file — copy `.env.example` and set `database_url`
+- Docker with Compose (Docker Desktop on macOS and Windows)
+- A C compiler and `pg_config` (PostgreSQL client libraries) on your `PATH` — `uv sync`
+  builds `psycopg[c]` from source against your local libpq. The database itself runs
+  in Docker.
+- A `.env` file — copy `.env.example` and set `POSTGRES_PASSWORD`
 
 ## Quickstart
 
@@ -49,61 +53,34 @@ cd colony
 uv sync
 ```
 
-Create your `.env`:
+Create your `.env` and generate a Postgres password:
 
 ```bash
 cp .env.example .env
+openssl rand -hex 32
 ```
 
-Then set `database_url` to match your Postgres user, e.g.
-`postgresql+psycopg://<user>:<password>@localhost:5432/colony` (drop `:<password>`
-if your local Postgres uses trust auth).
+Paste that output in place of `<password>` in `.env`.
 
-Install Redis if you don't have it:
+Start Postgres, Redis and NGINX, then wait until Postgres and Redis show `(healthy)`:
 
 ```bash
-docker run -d --name redis -p 6379:6379 redis   # any OS, incl. Windows via Docker Desktop
-# or: brew install redis && brew services start redis   (macOS)
-# or: sudo apt install redis-server                      (Linux)
+docker compose up -d
+docker compose ps
 ```
 
-Native Windows without Docker: use [Memurai](https://www.memurai.com/) (Redis's official
-Windows-compatible partner) instead.
-
-Start Redis:
+The `users` schema is created on the first start (`docker/postgres/init`). Create the
+tables:
 
 ```bash
-redis-server --daemonize yes
-```
-
-Install PostgreSQL if you don't have it:
-
-```bash
-docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=<password> postgres   # any OS
-# or: brew install postgresql@18 && brew services start postgresql@18   (macOS)
-# or: sudo apt install postgresql                                         (Linux)
-```
-
-Native Windows without Docker: use the official installer from
-[postgresql.org](https://www.postgresql.org/download/windows/).
-
-Create the database, schema, and tables:
-
-```bash
-createdb colony
-psql colony -c "CREATE SCHEMA users;"
 uv run python -c "from models import Base; from db import engine; Base.metadata.create_all(engine)"
 ```
-
-`createdb` and `psql` connect as your OS user by default — if your Postgres user is
-different (e.g. Docker's `postgres`), set `PGHOST=localhost`, `PGUSER`, and
-`PGPASSWORD` first.
 
 Create your first forager (an API caller) and its key:
 
 ```bash
 KEY=$(openssl rand -hex 32)
-psql colony -c "INSERT INTO users.foragers (username, api_key) VALUES ('<username>', '$KEY');"
+docker compose exec -T postgres psql -U colony -d colony -c "INSERT INTO users.foragers (username, api_key) VALUES ('<username>', '$KEY');"
 echo "$KEY"
 ```
 
@@ -122,13 +99,18 @@ by this repo's `uvicorn[standard]` dependency, nothing extra to install):
 uv run uvicorn main:app --reload --reload-include ".env"
 ```
 
-Then open `http://127.0.0.1:8000/docs`, click **Authorize**, and paste your key.
+NGINX listens on `http://127.0.0.1:8080` and forwards to uvicorn on port 8000. Open
+`http://127.0.0.1:8080/docs`, click **Authorize**, and paste your key.
+
+Stop everything with `docker compose down`. Data stays in the named volumes; add `-v`
+to wipe it.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A[Request] --> B{Valid key?}
+    A[Request] --> N[NGINX]
+    N --> B{Valid key?}
     B -- no --> C[401]:::failed
     B -- yes --> D{Route}
     D -- POST /jobs --> E[Store owner]:::active
@@ -142,18 +124,24 @@ flowchart LR
     classDef active fill:#fff3bf,stroke:#f08c00,color:#1a1a1a
 ```
 
-Keys are checked against Postgres (`users.foragers`); job owners and statuses live in
-Redis.
+NGINX (port 8080) forwards requests to uvicorn (port 8000). Keys are checked against
+Postgres (`users.foragers`); job owners and statuses live in Redis. Postgres, Redis
+and NGINX run in Docker.
 
 ## Project structure
 
 ```
 colony/
-├── main.py        # app wiring: Redis lifespan, routers, /health
-├── auth.py        # who are you? API key → Postgres lookup (401)
-├── jobs.py        # /jobs router: submit + status, ownership check (403)
-├── db.py          # SQLAlchemy engine + session factory
-├── models.py      # ORM models: users.foragers (API callers)
-├── config.py      # typed settings loaded from .env
-└── .env.example   # required env vars, no real values
+├── main.py         # app wiring: Redis lifespan, routers, /health
+├── auth.py         # who are you? API key → Postgres lookup (401)
+├── jobs.py         # /jobs router: submit + status, ownership check (403)
+├── db.py           # SQLAlchemy engine + session factory
+├── models.py       # ORM models: users.foragers (API callers)
+├── config.py       # typed settings from .env; builds the database URL
+├── compose.yaml    # Postgres, Redis and NGINX for local runs
+├── docker/
+│   ├── nginx/colony.conf             # reverse proxy to uvicorn
+│   ├── postgres/init/01-schemas.sql  # runs once, on the first start
+│   └── redis/redis.conf              # AOF persistence
+└── .env.example    # required env vars, no real values
 ```
