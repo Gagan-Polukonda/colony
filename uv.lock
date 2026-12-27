@@ -344,7 +344,7 @@ wheels = [
 [[package]]
 name = "reliable-redis"
 version = "0.1.0"
-source = { git = "https://github.com/Gagan-Polukonda/reliable-redis#e8b12098d870a7783fc3106be67415a92351d488" }
+source = { git = "https://github.com/Gagan-Polukonda/reliable-redis#d86b956892fbdf1fd78aef3f9a5d759e762070c4" }
 dependencies = [
     { name = "redis" },
 ]

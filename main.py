@@ -5,7 +5,7 @@ from fastapi.responses import PlainTextResponse
 
 import jobs
 
-from reliable_redis.core.client import KVStore, RedisClient
+from reliable_redis.core.client import KVStore, RedisClient, TokenBucket
 from reliable_redis.queue import JobQueue
 
 
@@ -14,6 +14,7 @@ async def lifespan(app: FastAPI):
     with RedisClient() as r:
         app.state.queue = JobQueue(r, name="jobs")
         app.state.owners = KVStore(r, prefix="job_owner")
+        app.state.rate_bucket = TokenBucket(r, prefix="rate_bucket")
         yield
 
 app = FastAPI(

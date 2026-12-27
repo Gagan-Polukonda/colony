@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     postgres_host: str = "localhost"
     postgres_port: int = 5432
 
+    rate_limit_requests: int = 60
+    rate_limit_window_seconds: int = 60
+
     @property
     def database_url(self) -> str:
         return (
