@@ -109,11 +109,14 @@ to wipe it.
 
 ```mermaid
 flowchart LR
-    A[Request] --> N[NGINX]
-    N --> B{Valid key?}
+    A[Request] --> N{NGINX: IP too fast?}
+    N -- yes --> R1[429]:::failed
+    N -- no --> B{Valid key?}
     B -- no --> C[401]:::failed
-    B -- yes --> D{Route}
-    D -- POST /jobs --> E[Store owner]:::active
+    B -- yes --> L{User over limit?}
+    L -- yes --> R2[429]:::failed
+    L -- no --> D{Route}
+    D -- POST /jobs --> E[Queue job, store owner]:::active
     E --> F[200: job id]:::success
     D -- GET /jobs/id --> G{Owns job?}
     G -- no --> H[403]:::failed
@@ -124,9 +127,19 @@ flowchart LR
     classDef active fill:#fff3bf,stroke:#f08c00,color:#1a1a1a
 ```
 
-NGINX (port 8080) forwards requests to uvicorn (port 8000). Keys are checked against
 Postgres (`users.foragers`); job owners and statuses live in Redis. Postgres, Redis
 and NGINX run in Docker.
+
+### Rate limits
+
+| Layer | Limits by | Default | Stops |
+|---|---|---|---|
+| NGINX | IP address | 10 requests/s, burst of 20 | Floods of fake keys, before they reach Postgres |
+| colony | User | 60 requests per 60s | One user flooding the queue |
+
+The per-user limit is a token bucket that refills steadily. Change it in `.env` with
+`RATE_LIMIT_REQUESTS` and `RATE_LIMIT_WINDOW_SECONDS`. If Redis is down, colony returns
+`503` with `Retry-After`, because the queue needs Redis too.
 
 ## Project structure
 
@@ -134,13 +147,14 @@ and NGINX run in Docker.
 colony/
 ├── main.py         # app wiring: Redis lifespan, routers, /health
 ├── auth.py         # who are you? API key → Postgres lookup (401)
+├── ratelimit.py    # how much can you use? token bucket per user (429)
 ├── jobs.py         # /jobs router: submit + status, ownership check (403)
 ├── db.py           # SQLAlchemy engine + session factory
 ├── models.py       # ORM models: users.foragers (API callers)
 ├── config.py       # typed settings from .env; builds the database URL
 ├── compose.yaml    # Postgres, Redis and NGINX for local runs
 ├── docker/
-│   ├── nginx/colony.conf             # reverse proxy to uvicorn
+│   ├── nginx/colony.conf             # reverse proxy to uvicorn, per-IP limit
 │   ├── postgres/init/01-schemas.sql  # runs once, on the first start
 │   └── redis/redis.conf              # AOF persistence
 └── .env.example    # required env vars, no real values

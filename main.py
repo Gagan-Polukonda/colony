@@ -1,17 +1,17 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.responses import PlainTextResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 import jobs
 
-from reliable_redis.core.client import KVStore, RedisClient, TokenBucket
+from reliable_redis.core.client import KVStore, RedisClient, RedisUnavailable, TokenBucket
 from reliable_redis.queue import JobQueue
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    with RedisClient() as r:
+    with RedisClient(retries=1) as r:
         app.state.queue = JobQueue(r, name="jobs")
         app.state.owners = KVStore(r, prefix="job_owner")
         app.state.rate_bucket = TokenBucket(r, prefix="rate_bucket")
@@ -24,6 +24,17 @@ app = FastAPI(
 )
 
 app.include_router(jobs.router)
+
+def redis_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Service temporarily unavailable"},
+        headers={"Retry-After": "5"},
+    )
+
+
+for error in RedisUnavailable:
+    app.add_exception_handler(error, redis_unavailable)
 
 
 @app.get("/", response_class=PlainTextResponse)
