@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Request, HTTPException, Depends
 
 from auth import verify_api_key
+from ratelimit import rate_limit
 
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter(dependencies=[Depends(verify_api_key), Depends(rate_limit)])
 
 @router.post("/jobs")
 def submit_jobs(request: Request, job: dict, user: str = Depends(verify_api_key)):
